@@ -121,40 +121,39 @@ def test_broken_secretscan_fails_closed(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- main_async の配線
 
 def _args(**kw):
-    base = dict(check=False, lens="correctness", preset="default", target=[], diff=None, backend="openrouter",
+    base = dict(check=False, lens="correctness", preset="default", target=[], diff=None, backend="codex",
                 or_model=None, model=None, instruction=None, max_chars=10000, format="json")
     base.update(kw)
     return SimpleNamespace(**base)
 
 
-def test_instruction_secret_blocks_all_external_backends(tmp_path, monkeypatch):
+@pytest.mark.parametrize("backend", ["codex", "both"])
+def test_instruction_secret_blocks_all_external_backends(tmp_path, monkeypatch, backend):
     f = _file(tmp_path, "app.py", "x = 1\n")
     sent = []
 
-    async def fake_or(*a, **k):
+    async def fake_codex(*a, **k):
         sent.append(1)
         return []
-    monkeypatch.setattr(panel, "run_openrouter_all", fake_or)
-    monkeypatch.setattr(panel, "openrouter_key", lambda: "k")
+    monkeypatch.setattr(panel, "run_codex_all", fake_codex)
     monkeypatch.setattr(panel.llm, "load_config", lambda: {})
     with pytest.raises(SystemExit) as e:
-        asyncio.run(panel.main_async(_args(target=[f], instruction="use " + TOKEN)))
+        asyncio.run(panel.main_async(_args(backend=backend, target=[f], instruction="use " + TOKEN)))
     assert "--instruction:1:github-token" in str(e.value) and TOKEN not in str(e.value)
     assert not sent
 
 
-def test_clean_content_reaches_openrouter(tmp_path, monkeypatch):
+def test_clean_content_reaches_codex(tmp_path, monkeypatch):
     f = _file(tmp_path, "app.py", "x = 1\n")
     sent = []
 
-    async def fake_or(lens_names, content, source, instruction, override, key):
+    async def fake_codex(lens_names, content, source, instruction, cwd):
         sent.append(content)
-        return [{"lens": "correctness", "backend": "openrouter", "model": "m", "seconds": 0,
+        return [{"lens": "correctness", "backend": "codex", "model": "m", "seconds": 0,
                  "output": "ok", "error": None}]
-    monkeypatch.setattr(panel, "run_openrouter_all", fake_or)
-    monkeypatch.setattr(panel, "openrouter_key", lambda: "k")
+    monkeypatch.setattr(panel, "run_codex_all", fake_codex)
     monkeypatch.setattr(panel.llm, "load_config", lambda: {})
-    assert asyncio.run(panel.main_async(_args(target=[f]))) == 0
+    assert asyncio.run(panel.main_async(_args(backend="codex", target=[f]))) == 0
     assert sent and "x = 1" in sent[0]
 
 
