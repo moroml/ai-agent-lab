@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import ctypes
+import importlib.util
 import json
 import os
 import re
@@ -129,11 +130,133 @@ def _next_pow2(n):
     return p
 
 
+# ---------------------------------------------------------------- 秘密情報の外部送信防止
+
+# 秘密検知の正本。読めない・壊れている場合は外部送信しない(fail-closed)。
+SECRETSCAN_PATH = os.path.join(os.path.expanduser("~"), ".claude", "scripts", "secretscan.py")
+_secretscan_mod = None
+
+_SECRET_NAME_RE = re.compile(
+    r"(^\.env(\.|$)|\.env$|secret|credential|^id_(rsa|dsa|ecdsa|ed25519)|"
+    r"\.(pem|key|p12|pfx|jks|keystore)$|^\.(netrc|npmrc|pypirc)$)", re.IGNORECASE)
+
+
+def is_secret_path(path, external=True):
+    """秘密を含みそうなファイル名か。外部送信(external)のときだけ見る。PANEL_ALLOW_SECRETS=1 で解除。"""
+    if not external or os.environ.get("PANEL_ALLOW_SECRETS") == "1":
+        return False
+    return bool(_SECRET_NAME_RE.search(re.split(r"[\\/]", str(path))[-1]))
+
+
+def _load_secretscan():
+    global _secretscan_mod
+    if _secretscan_mod is None:
+        try:
+            spec = importlib.util.spec_from_file_location("_panel_secretscan", SECRETSCAN_PATH)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if not callable(getattr(mod, "find", None)):
+                raise AttributeError("find")
+        except Exception as e:
+            raise SystemExit(f"secretscan を読み込めないため外部送信しません({SECRETSCAN_PATH}): "
+                             f"{type(e).__name__}") from None
+        _secretscan_mod = mod
+    return _secretscan_mod
+
+
+def check_outbound(items):
+    """外部へ送る本文 [(ラベル, テキスト), ...] を検査する。high があれば SystemExit(値は出さない)。"""
+    mod = _load_secretscan()
+    high, generic = [], []
+    for label, text in items:
+        try:
+            hits = mod.find(text)
+        except Exception as e:
+            raise SystemExit(f"secretscan の検査に失敗したため外部送信しません: {type(e).__name__}") from None
+        for h in hits:
+            (high if h.severity == "high" else generic).append(f"{label}:{h.line}:{h.kind}")
+    if generic:
+        print("警告: 秘密らしき文字列の疑い(generic): " + ", ".join(generic), file=sys.stderr)
+    if high:
+        raise SystemExit("秘密情報を検出したため外部送信しません: " + ", ".join(high)
+                         + "(値は表示しません)。ローカルで見る場合は local-reviewer(--backend ollama)を使ってください。")
+
+
+def _unquote_git_path(p):
+    """git の C 風クォート("..." と 8進エスケープ)を元のパスに戻す。クォートが無ければそのまま。"""
+    if not (len(p) >= 2 and p[0] == '"' and p[-1] == '"'):
+        return p
+    esc = {"n": 10, "t": 9, "r": 13, "a": 7, "b": 8, "f": 12, "v": 11}
+    out, body, i = bytearray(), p[1:-1], 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\" and i + 1 < len(body):
+            m = re.match(r"[0-7]{1,3}", body[i + 1:])
+            if m:
+                out.append(int(m.group(), 8) & 0xFF)
+                i += 1 + len(m.group())
+                continue
+            out.append(esc.get(body[i + 1], ord(body[i + 1]) & 0xFF))
+            i += 2
+            continue
+        out.extend(c.encode("utf-8"))
+        i += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def _section_paths(section):
+    """diff の1セクションが触るパスの一覧(古い側が先、新しい側が最後)。空白・クォート・rename に対応。"""
+    lines = section.split("\n")
+    rest = lines[0][len("diff --git "):]
+    paths = []
+    quoted = re.findall(r'"(?:[^"\\]|\\.)*"', rest)
+    if quoted:
+        paths = [_unquote_git_path(q) for q in quoted]
+    else:
+        for m in re.finditer(r" b/", rest):
+            left, right = rest[:m.start()], rest[m.start() + 1:]
+            if left.startswith("a/") and left[2:] == right[2:]:
+                paths = [right]
+                break
+    for ln in lines[1:]:
+        if ln.startswith("@@"):
+            break
+        for pre in ("rename from ", "rename to ", "copy from ", "copy to "):
+            if ln.startswith(pre):
+                paths.append(_unquote_git_path(ln[len(pre):]))
+        if ln.startswith(("+++ ", "--- ")) and not ln.endswith("/dev/null"):
+            paths.append(_unquote_git_path(ln[4:].split("\t")[0]))
+    if not paths:
+        paths = [rest]
+    return list(dict.fromkeys(re.sub(r"^[ab]/", "", p) for p in paths))
+
+
+def split_diff_sections(diff):
+    return [s for s in re.split(r"(?m)^(?=diff --git )", diff) if s]
+
+
+def strip_secret_diff_sections(diff, external=True):
+    """秘密っぽい名前のパスに触れる diff セクションを落とす。戻り値: (残りの diff, 落としたパス一覧)"""
+    kept, dropped = [], []
+    for sec in split_diff_sections(diff):
+        hit = ([p for p in reversed(_section_paths(sec)) if is_secret_path(p, external)]
+               if sec.startswith("diff --git ") else [])
+        if hit:
+            dropped.append(hit[0])
+        else:
+            kept.append(sec)
+    return "".join(kept), dropped
+
+
 # ---------------------------------------------------------------- 入力の収集
 
-def collect_content(targets, diff_repo, max_chars):
-    """レビュー対象のテキストを組み立てる。戻り値: (本文, 由来ラベル)"""
-    parts, labels = [], []
+def collect_content(targets, diff_repo, max_chars, external=True):
+    """レビュー対象のテキストを組み立てる。戻り値: (本文, 由来ラベル)
+
+    external=True(Codex 等の外部送信)のときは、秘密っぽい名前のファイル・diff を除外/拒否し、
+    切り詰め前の全文を secretscan で検査して high があれば SystemExit する。
+    """
+    parts, labels, scan = [], [], []
 
     if diff_repo:
         proc = subprocess.run(["git", "-C", diff_repo, "diff", "HEAD"],
@@ -141,41 +264,60 @@ def collect_content(targets, diff_repo, max_chars):
                               errors="replace")
         if proc.returncode != 0:
             raise SystemExit(f"git diff に失敗: {proc.stderr.strip()[:300]}")
-        if not proc.stdout.strip():
-            raise SystemExit(f"{diff_repo} に未コミットの差分がありません。")
-        parts.append(f"--- git diff HEAD ({diff_repo}) ---\n{proc.stdout}")
-        labels.append(f"diff:{os.path.basename(os.path.abspath(diff_repo))}")
+        diff, dropped = strip_secret_diff_sections(proc.stdout, external)
+        if dropped:
+            print("警告: 秘密らしい名前のため diff から除外: " + ", ".join(dropped), file=sys.stderr)
+        if diff.strip():
+            parts.append(f"--- git diff HEAD ({diff_repo}) ---\n{diff}")
+            labels.append(f"diff:{os.path.basename(os.path.abspath(diff_repo))}")
+            for sec in split_diff_sections(diff):
+                name = _section_paths(sec)[-1] if sec.startswith("diff --git ") else ""
+                scan.append((f"diff:{name}" if name else "diff", sec))
 
         # git diff HEAD には未追跡(git add前)の新規ファイルが乗らないため、
-        # 別途 ls-files で拾って本文に加える(1ファイルあたり4000字上限)
+        # 別途 ls-files で拾って本文に加える(1ファイルあたり4000字上限。検査は全文)
         untracked = subprocess.run(
             ["git", "-C", diff_repo, "ls-files", "--others", "--exclude-standard"],
             capture_output=True, text=True, encoding="utf-8", errors="replace")
         new_files = [p.strip() for p in (untracked.stdout or "").splitlines() if p.strip()]
+        new_files = [p for p in new_files if not is_secret_path(p, external)]
         for rel in new_files:
             try:
                 with open(os.path.join(diff_repo, rel), "r", encoding="utf-8", errors="replace") as f:
-                    text = f.read(4000)
+                    text = f.read()
             except OSError:
                 continue
-            parts.append(f"--- new file: {rel} ---\n{text}")
+            scan.append((f"new:{rel}", text))
+            parts.append(f"--- new file: {rel} ---\n{text[:4000]}")
         if new_files:
             labels.append(f"new:{len(new_files)}件")
+        if not parts and not targets:
+            raise SystemExit(f"{diff_repo} に未コミットの差分がありません(秘密らしい名前のファイルは除外済み)。"
+                             if dropped else f"{diff_repo} に未コミットの差分がありません。")
 
     for t in targets:
         if t == "-":
             text = sys.stdin.read()
+            scan.append(("stdin", text))
             parts.append(f"--- stdin ---\n{text}")
             labels.append("stdin")
             continue
         if os.path.isdir(t):
             raise SystemExit(f"ディレクトリは対象にできません(ファイルを指定): {t}")
+        if is_secret_path(t, external):
+            raise SystemExit(f"秘密らしい名前のファイルは外部送信しません: {t}"
+                             "(送るなら PANEL_ALLOW_SECRETS=1。内容検査は解除されません)")
         with open(t, "r", encoding="utf-8", errors="replace") as f:
-            parts.append(f"--- {t} ---\n{f.read()}")
+            text = f.read()
+        scan.append((t, text))
+        parts.append(f"--- {t} ---\n{text}")
         labels.append(os.path.basename(t))
 
     if not parts:
         raise SystemExit("--target か --diff のどちらかを指定してください。")
+
+    if external:
+        check_outbound(scan)
 
     body = "\n\n".join(parts)
     if len(body) > max_chars:
@@ -721,7 +863,10 @@ async def main_async(args):
     if unknown:
         raise SystemExit(f"未知のlens: {', '.join(unknown)} / 選択肢: {', '.join(LENSES)}")
 
-    content, source = collect_content(args.target, args.diff, args.max_chars)
+    external = args.backend in ("codex", "both")
+    if external and args.instruction:
+        check_outbound([("--instruction", args.instruction)])
+    content, source = collect_content(args.target, args.diff, args.max_chars, external=external)
     started = time.monotonic()
     tasks = []
 
