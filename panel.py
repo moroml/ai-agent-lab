@@ -248,6 +248,30 @@ def strip_secret_diff_sections(diff, external=True):
     return "".join(kept), dropped
 
 
+def make_codex_cwd(root, targets, diff_repo):
+    """codex の作業ディレクトリ用に、対象ファイルだけを入れた一時ディレクトリを作る(diff 時は空)。
+
+    codex が隣のファイル(.env など)を読めないようにするため、元のディレクトリは渡さない。
+    """
+    cwd = tempfile.mkdtemp(prefix="panel-codex-")
+    if diff_repo:
+        return cwd
+    for t in targets:
+        if t == "-" or not os.path.isfile(t):
+            continue
+        ap = os.path.abspath(t)
+        try:
+            rel = os.path.relpath(ap, os.path.abspath(root))
+        except ValueError:
+            rel = ".."
+        if rel.startswith(".."):
+            rel = os.path.basename(ap)
+        dest = os.path.join(cwd, rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(ap, dest)
+    return cwd
+
+
 # ---------------------------------------------------------------- 入力の収集
 
 def collect_content(targets, diff_repo, max_chars, external=True):
@@ -877,12 +901,18 @@ async def main_async(args):
         mapping = resolve_models(cfg, lens_names, installed, args.model)
         tasks.append(run_ollama_all(cfg, mapping, content, source, args.instruction))
 
+    codex_cwd = None
     if args.backend in ("codex", "both"):
-        cwd = args.diff or (os.path.dirname(os.path.abspath(args.target[0]))
-                            if args.target and args.target[0] != "-" else os.getcwd())
-        tasks.append(run_codex_all(lens_names, content, source, args.instruction, cwd))
+        root = (os.path.dirname(os.path.abspath(args.target[0]))
+                if args.target and args.target[0] != "-" else os.getcwd())
+        codex_cwd = make_codex_cwd(root, args.target, args.diff)
+        tasks.append(run_codex_all(lens_names, content, source, args.instruction, codex_cwd))
 
-    gathered = await asyncio.gather(*tasks)
+    try:
+        gathered = await asyncio.gather(*tasks)
+    finally:
+        if codex_cwd:
+            shutil.rmtree(codex_cwd, ignore_errors=True)
     results = [r for group in gathered for r in group]
     elapsed = time.monotonic() - started
 
