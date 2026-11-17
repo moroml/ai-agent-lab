@@ -267,3 +267,24 @@ def test_api_review_fails_closed_without_secretscan(tmp_path, monkeypatch):
     monkeypatch.setattr(api_review.httpx, "AsyncClient", Boom)
     out = asyncio.run(api_review.review(task="t", root=str(tmp_path)))
     assert not out["ok"] and "外部送信しません" in out["error"]
+
+
+# ---------------------------------------------------------------- Codex レビュー(2026-11-17)の指摘
+
+def test_secret_in_path_is_blocked(tmp_path):
+    d = tmp_path / TOKEN
+    d.mkdir()
+    f = _file(d, "app.py", "x = 1\n")
+    with pytest.raises(SystemExit) as e:
+        panel.collect_content([f], None, 10000, external=True)
+    assert "対象のパス" in str(e.value) and TOKEN not in str(e.value)
+
+
+def test_codex_cwd_rescans_what_it_copies_and_cleans_up(tmp_path, monkeypatch):
+    f = _file(tmp_path, "app.py", "token = '%s'\n" % TOKEN)      # 検査の後で書き換わった想定
+    made = []
+    real = panel.tempfile.mkdtemp
+    monkeypatch.setattr(panel.tempfile, "mkdtemp", lambda **k: made.append(real(**k)) or made[-1])
+    with pytest.raises(SystemExit):
+        panel.make_codex_cwd(str(tmp_path), [f], None)
+    assert made and not os.path.exists(made[0])

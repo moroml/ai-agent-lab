@@ -256,19 +256,28 @@ def make_codex_cwd(root, targets, diff_repo):
     cwd = tempfile.mkdtemp(prefix="panel-codex-")
     if diff_repo:
         return cwd
-    for t in targets:
-        if t == "-" or not os.path.isfile(t):
-            continue
-        ap = os.path.abspath(t)
-        try:
-            rel = os.path.relpath(ap, os.path.abspath(root))
-        except ValueError:
-            rel = ".."
-        if rel.startswith(".."):
-            rel = os.path.basename(ap)
-        dest = os.path.join(cwd, rel)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.copy2(ap, dest)
+    try:
+        for t in targets:
+            if t == "-" or not os.path.isfile(t):
+                continue
+            ap = os.path.abspath(t)
+            try:
+                rel = os.path.relpath(ap, os.path.abspath(root))
+            except ValueError:
+                rel = ".."
+            if rel.startswith(".."):
+                rel = os.path.basename(ap)
+            dest = os.path.join(cwd, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            # 検査した中身そのものを書く(元ファイルを読み直して複写すると、検査後に書き換わった版が渡りうる)
+            with open(ap, "rb") as f:
+                data = f.read()
+            check_outbound([(t, data.decode("utf-8", errors="replace"))])
+            with open(dest, "wb") as f:
+                f.write(data)
+    except BaseException:
+        shutil.rmtree(cwd, ignore_errors=True)
+        raise
     return cwd
 
 
@@ -341,7 +350,8 @@ def collect_content(targets, diff_repo, max_chars, external=True):
         raise SystemExit("--target か --diff のどちらかを指定してください。")
 
     if external:
-        check_outbound(scan)
+        # 見出しと対象名としてパスも送るので、パスの文字列も検査する
+        check_outbound(scan + [("対象のパス", "\n".join(label for label, _ in scan))])
 
     body = "\n\n".join(parts)
     if len(body) > max_chars:
