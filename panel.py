@@ -359,15 +359,14 @@ def collect_content(targets, diff_repo, max_chars, external=True, files_out=None
                               errors="replace")
         if proc.returncode != 0:
             raise SystemExit(f"git diff に失敗: {proc.stderr.strip()[:300]}")
-        if not proc.stdout.strip():
-            raise SystemExit(f"{diff_repo} に未コミットの差分がありません。")
+        # 追跡済み差分が空でも即終了しない(新規ファイルだけの変更がある)。空判定は末尾で行う
         diff_text, dropped = strip_secret_diff_sections(proc.stdout, external)
         if dropped:
             print(f"[panel] 秘密情報の疑いで除外: {', '.join(dropped)}", file=sys.stderr)
-        if not diff_text.strip():
+        if not diff_text.strip() and dropped:
             # 即終了せず、未追跡ファイル・明示指定ファイルを集めた後で空かどうかを判定する
             diff_all_excluded = diff_repo
-        else:
+        elif diff_text.strip():
             parts.append(f"--- git diff HEAD ({diff_repo}) ---\n{diff_text}")
             labels.append(f"diff:{os.path.basename(os.path.abspath(diff_repo))}")
             scan_items += [(_diff_item_label(sec), sec)
@@ -415,6 +414,8 @@ def collect_content(targets, diff_repo, max_chars, external=True, files_out=None
     if not parts:
         if diff_all_excluded:
             raise SystemExit(f"{diff_all_excluded} の差分は全て除外対象でした(秘密情報の疑い)。")
+        if diff_repo:
+            raise SystemExit(f"{diff_repo} に未コミットの差分がありません。")
         raise SystemExit("--target か --diff のどちらかを指定してください。")
 
     if external:   # 切り詰める前の全文を検査する(省略部に残った秘密も送出側の事故として止める)

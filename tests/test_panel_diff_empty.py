@@ -46,3 +46,20 @@ def test_nothing_left_exits(tmp_path):
     with pytest.raises(SystemExit) as e:
         panel.collect_content([], str(tmp_path), 10000, external=True)
     assert "除外" in str(e.value)
+
+
+def test_untracked_only_without_tracked_diff(tmp_path):
+    """追跡済み差分がゼロでも、新規ファイルだけの変更はレビュー対象になる。"""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    (tmp_path / "added.py").write_text("print('only-new')\n", encoding="utf-8")
+    body, _ = panel.collect_content([], str(tmp_path), 10000, external=True)
+    assert "only-new" in body
+
+
+def test_no_change_at_all_exits(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    with pytest.raises(SystemExit) as e:
+        panel.collect_content([], str(tmp_path), 10000, external=True)
+    assert "差分がありません" in str(e.value)
