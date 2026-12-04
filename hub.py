@@ -383,6 +383,9 @@ async def pick_profile_model(cfg: dict, prof: dict) -> str | None:
     if not keys:
         return None
     installed = set(await llm.list_models())
+    loaded = llama_engine.running()
+    if prof.get("prefer_loaded") and loaded in keys and (await llm.model_usable(cfg, loaded, installed))[0]:
+        return loaded   # 読み込み済みのモデルで答え、入れ替え待ち (10〜30 秒) を避ける
     for key in keys:
         if (await llm.model_usable(cfg, key, installed))[0]:
             return key

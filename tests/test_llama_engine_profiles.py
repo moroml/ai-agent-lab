@@ -257,3 +257,24 @@ def test_real_start_kills_process_when_cancelled(monkeypatch, tmp_path):
 
     asyncio.run(main())
     assert killed == [True]
+
+
+def test_prefer_loaded_profile_model(monkeypatch):
+    import asyncio
+    import hub
+    import llm
+    cfg = {"models": {"a": {}, "b": {}}}
+
+    async def usable(cfg, key, installed):
+        return True, "ok"
+
+    async def models():
+        return []
+
+    monkeypatch.setattr(llm, "model_usable", usable)
+    monkeypatch.setattr(llm, "list_models", models)
+    monkeypatch.setattr(llama_engine, "running", lambda: "b")
+    assert asyncio.run(hub.pick_profile_model(cfg, {"model": ["a", "b"], "prefer_loaded": True})) == "b"
+    assert asyncio.run(hub.pick_profile_model(cfg, {"model": ["a", "b"]})) == "a"
+    monkeypatch.setattr(llama_engine, "running", lambda: "z")
+    assert asyncio.run(hub.pick_profile_model(cfg, {"model": ["a", "b"], "prefer_loaded": True})) == "a"
