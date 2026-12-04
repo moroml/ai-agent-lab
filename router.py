@@ -14,7 +14,9 @@ import re
 
 import httpx
 
+import llama_engine
 import llm
+import profiles
 
 # 「軽い」hybrid はこの RAM オフロード量(GB)まで既定で許可する。
 # coder(qwen3:30b, ram_gb=6)は 50 tok/s 実測で実用速度のため、
@@ -63,7 +65,12 @@ def usable(cfg, key: str, mode: str, installed: set | None = None,
     if tier == "probation" and _tools_required(mode):
         return False
     tag = m.get("tag", "")
-    if not (installed is None or tag in installed or f"{tag}:latest" in installed):
+    if m.get("serve"):
+        # llama.cpp で動くモデル: 呼ばれた時に起動するので、実行ファイルと GGUF があれば使える
+        sp = llama_engine.spec(cfg, key, m)
+        if not (sp and llama_engine.available(sp)[0]):
+            return False
+    elif not (installed is None or tag in installed or f"{tag}:latest" in installed):
         return False
     if _tools_required(mode) and not m.get("tools", False):
         return False
@@ -104,6 +111,15 @@ def pick_model(cfg, task: str, mode: str, installed: set | None = None,
     heavy = bool(_HEAVY_RE.search(task))
     code = bool(_CODE_RE.search(task))
     reason = bool(_REASON_RE.search(task))
+
+    # 用途別の専用モデル (categories.agent.profiles)。並びの最初の使えるものを選ぶ。
+    # swarm-code は並列で回す軽いモデルが前提なので、従来の選び方のまま
+    if mode != "swarm-code":
+        intent = profiles.agent_intent(mode, task, _CODE_RE, _REASON_RE, _HEAVY_RE)
+        prof = (((cfg.get("categories") or {}).get("agent") or {}).get("profiles") or {}).get(intent) or {}
+        k = first_ok(*profiles.models_of(prof))
+        if k:
+            return k
 
     if mode == "swarm-code":
         return first_ok("worker", "coder", "glimmer") or fallback()
