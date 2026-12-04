@@ -195,6 +195,26 @@ models:
     strengths: [coding, reasoning]
     for: "高品質コーディング。難しい実装向け"
     use: "上位MoE(SWE-bench 73.4%) / 難しい実装・レビュアー"
+  qwen4:
+    tag: "qwen4:35b-a3b"
+    label: "Qwen4 35B-A3B"
+    family: qwen35           # think の low/medium/high 受理を実測 (2026-12-05)。ollama show の arch は qwen4exp
+    tier: probation      # 2026-12-04 公開・未ベンチ。実タスクで agent か archive へ確定させること
+    placement: hybrid        # 37GB(本体36GB + vision projector 0.9GB)。総56.4B / 256専門家中8活性
+    tools: true              # ollama show: completion/vision/tools/thinking
+    mtp: true                # draft_num_predict 4 が焼き込み済み(nextn_predict_layers 1)
+    num_ctx: 16384           # ネイティブ1,048,576
+    ram_gb: 24               # 37GB − VRAM 約13GB の概算。ロード前後の空きRAM差の実測で改定すること
+    keep_alive: "10m"
+    # ollama show の焼き込み既定 (= Qwen thinking 推奨値)
+    options: {temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0, repeat_penalty: 1.0}
+    # non-thinking 側は Qwen4 公式値が未確認のため qwen35 系の Instruct 推奨値を流用
+    options_no_think: {temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, presence_penalty: 1.5, repeat_penalty: 1.0}
+    think: "low"             # 既定の思考が長い(素数判定で1,893字)。low で104字に縮む(実測)
+    strengths: [coding, tool, reasoning]
+    for: "Qwen4中型MoE(新世代)。未ベンチ"
+    use: "Qwen4-35B-A3B(2026-12-04公開) / MoE総56.4B・活性約3B / MTP自己投機ON / vision・tools・thinking /
+      CPUのみで9.6〜11.7 tok/s(2026-12-05、別プロセスがVRAMを占有していた条件)。GPU併用の速度は未測定"
   glimmer:
     tag: "muse-glimmer:30b"
     family: meta
