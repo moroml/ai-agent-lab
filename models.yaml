@@ -546,7 +546,9 @@ models:
     num_ctx: 16384
     think: false
     options: {temperature: 1.0, top_p: 0.95, top_k: 64, min_p: 0}
-    serve: {ollama: "gemma4:26b-a4b-it-qat", ctx: 16384, args: [-ngl, 99]}
+    # --load-mode none: VRAM に全部載るモデルは mmap より読み込みが約2倍速い (15〜19秒 → 約8秒)。
+    # 速度は変わらない (108.5 tok/s)。VRAM からはみ出すモデル (pro/smart) では生成が落ちるので使わない
+    serve: {ollama: "gemma4:26b-a4b-it-qat", ctx: 16384, args: [-ngl, 99, -lm, none]}
     strengths: [tool, reasoning, chat, speed]
     for: "Gemma4 26B を llama.cpp で。Ollama の約1.8倍速"
   smart_fast:
@@ -565,6 +567,23 @@ models:
     serve: {gguf: "C:/models/gguf/qwen3.6-35b-a3b-ollama-conv.gguf", ctx: 16384, args: [-ngl, 99, --n-cpu-moe, 6]}
     strengths: [coding, reasoning, tool]
     for: "Qwen3.6 35B を llama.cpp で。Ollama の約1.5倍速"
+  qwen4_fast:
+    tag: "qwen4_fast"
+    label: "Qwen4 35B-A3B (実効56B, llama.cpp 高速版)"
+    backend: openai
+    server_name: "llama.cpp"
+    family: qwen35
+    tier: probation          # 実タスク完走の実測が無いうちはツール必須経路の自動選択から外す
+    placement: vram          # 実測 34.0 tok/s (Ollama GPU 版 15.4 の 2.2倍)、冷起動 63.7秒 → 約15秒
+    tools: true
+    num_ctx: 16384
+    think: "low"
+    options: {temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0}
+    # Ollama の blob をそのまま読める。MTP は受理率64%でも専門家の CPU 計算が増えて 13 tok/s に落ちるので使わない。
+    # --n-cpu-moe は 14〜20 で同速 (33〜34)、10 は VRAM 不足で 11.5 に落ちる。余裕を見て 20
+    serve: {ollama: "qwen4:35b-a3b", ctx: 16384, args: [-ngl, 99, --n-cpu-moe, 20]}
+    strengths: [reasoning, coding, tool]
+    for: "最大の Qwen4 (実効56B) を llama.cpp で。Ollama の約2.2倍速"
   pro_fast:
     tag: "pro_fast"
     label: "Qwen3.8 27B (llama.cpp MTP 高速版)"
@@ -670,7 +689,7 @@ llama_engine:
   exe: 'C:/tools/llama-b12986/vulkan/llama-server.exe'
   port: 8090
   threads: 8
-  idle_sec: 900              # 15 分使われなければ止めて VRAM を返す
+  idle_sec: 3600             # 1 時間使われなければ止めて VRAM を返す (画像・動画・音楽の生成前は即座に止める)
 
 # 接続先サーバーの推論エンジン (engines.py)。画面の「起動」で task (Windows のタスク) を走らせる。
 # base_url は models の base_url と同じ値にする。同じ group は同時に動かさない (VRAM/RAM を取り合うため)。
@@ -729,15 +748,18 @@ categories:
       code:
         label: コード
         match: 'コード|実装|関数|クラス|スクリプト|プログラム|バグ|エラー|例外|リファクタ|正規表現|SQL|python|javascript|typescript|rust|golang|java\b|c\+\+|html|css|```'
-        model: [smart_fast, pro_fast, gemma_fast]
+        model: [smart_fast, qwen4_fast, pro_fast]
+        prefer_loaded: true      # 並びのどれかが読み込み済みならそれを使い、入れ替え (10〜30 秒) を避ける
         think: false
         temperature: 0.6
         num_predict: 4096
         system: 'コードは動く完全なものを示し、要点だけ短く説明します。'
       reasoning:
         label: じっくり考える
-        match: '証明|数学|数式|確率|統計|計算して|論理|推論|パズル|なぜ.{0,20}(か|の)|比較検討|戦略|最適な|設計'
-        model: [pro_fast, smart_fast, gemma_fast]
+        # 軽い「なぜ」「設計」まで拾うと入れ替え待ちが増えるので、考える量の要る依頼に絞る
+        match: '証明|数学|数式|確率|統計|計算して|論理パズル|推論して|じっくり|よく考えて|比較検討'
+        model: [smart_fast, qwen4_fast, pro_fast]
+        prefer_loaded: true
         think: "low"
         num_predict: 8192
       writing:
@@ -766,11 +788,13 @@ categories:
     # 用途別の専用モデル (router.pick_model が先に見る)。並びの最初の使えるもの。
     # tier: probation のモデルはツール必須の経路 (code) から自動で外れる
     profiles:
+      # エージェントは smart_fast にそろえ、Run の途中や連続実行での入れ替えを無くす。
+      # 同じ課題 (wc.py の作成と動作確認) で smart (Ollama) 303.8 秒 → smart_fast 58.8〜65.3 秒
       code: {model: [smart_fast, smart, coder]}
       deep-code: {model: [smart_fast, smart, glimmer]}
-      deep: {model: [smart_fast, pro_fast, smart, pro]}
-      reasoning: {model: [pro_fast, smart_fast, reasoner, pro]}
-      general: {model: [gemma_fast, worker]}
+      deep: {model: [qwen4_fast, smart_fast, smart, pro]}
+      reasoning: {model: [smart_fast, qwen4_fast, reasoner, pro]}
+      general: {model: [smart_fast, gemma_fast, worker]}
   image:
     label: 画像
     model: flux2-klein       # 4 steps で最速。品質重視は flux-dev / qwen-image

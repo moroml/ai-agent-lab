@@ -29,6 +29,23 @@
 
 llm.chat_stream 直 (同じ短い依頼): gemma 初回 21.9 s → gemma_fast 14.7 s、2回目 0.09 s → 0.04 s。
 
+## 第2ループ (Antigravity の設計: 常駐・読み込み方式・入れ替え削減)
+
+| 項目 | 前 | 後 | 倍率 |
+|---|---|---|---|
+| **より大きいモデル**: qwen4:35b-a3b (実効56B) 生成 | Ollama 15.4 tok/s | llama.cpp 34.0 tok/s | **2.2倍** |
+| qwen4:35b-a3b 冷起動 TTFT | Ollama 63.7 s | 準備完了 約15 s | **約1/4** |
+| アプリ経由のチャット冷起動 TTFT (gemma) | Ollama 29.3 s | gemma_fast 12.4 s (`-lm none`) | **0.42倍** |
+| エージェント同一課題 (wc.py 作成と動作確認) | smart (Ollama) 303.8 s・10反復 | smart_fast 58.8〜65.3 s・3〜6反復 | **約5倍** |
+| アプリ経由の生成 (gemma, 字/秒) | 106〜119 | 240〜262 | 約2.2倍 |
+
+- `--load-mode none` は VRAM に全部載るモデルだけ速い (gemma: 準備 15〜19 s → 約8 s、生成 108.5 tok/s で変わらず)。
+  VRAM からはみ出すモデルでは生成が落ちる (qwen3.8:27b 37→16、qwen3.6:35b 43→34) ので使わない。
+- qwen4 の MTP は受理率 64% でも 13 tok/s に落ちる (専門家の CPU 計算が増える)。`--n-cpu-moe` は 14〜20 で同速、10 は 11.5。
+- 用途の割り当て: チャットの「コード」「じっくり」は smart_fast を共有し `prefer_loaded` で読み込み済みを優先、
+  エージェントは smart_fast にそろえた (deep だけ qwen4_fast)。80B (Qwen3-Coder-Next 38GB) は、別サービスの CPU 版 Ollama と
+  RAM を取り合う (合計 64GB を超える) ので見送った。
+
 ## 分かったこと
 
 - **127.0.0.1:11434 は別の Ollama (CPU 専用)**。`localhost` (::1) 側が GPU 版。127.0.0.1 で測ると gpt-oss:20b が 12.9 tok/s (GPU 版は 115)。

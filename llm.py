@@ -454,8 +454,13 @@ async def _openai_events(info, payload, timeout):
     reason = None
     try:
         async with _client_ctx(f"openai:{base}", timeout) as client:
+            body = _openai_payload(payload)
+            tk = payload.get("think")
+            if info.get("serve") and tk is not None:
+                # llama-server は reasoning_effort ではなくテンプレート変数で思考の有無を切り替える
+                body["chat_template_kwargs"] = {"enable_thinking": tk is not False}
             async with client.stream("POST", f"{base}/chat/completions",
-                                     json=_openai_payload(payload), timeout=timeout) as resp:
+                                     json=body, timeout=timeout) as resp:
                 if resp.status_code != 200:
                     body = (await resp.aread()).decode("utf-8", errors="replace")
                     error = OllamaFatal if 400 <= resp.status_code < 500 else OllamaError
