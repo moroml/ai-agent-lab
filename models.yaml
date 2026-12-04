@@ -531,6 +531,56 @@ models:
     strengths: [tool, reasoning]
     for: "最大モデル。難所向け・低速"
     use: "最大モデル / VRAM+RAM / 難所のみ / 単発生成は9.4 tok/s実測(2026-08-20)"
+  # ---- llama.cpp (llama-server) で動かす高速版 (llama_engine.py が呼ばれた時に自動起動) ----
+  # 2026-12-05 実測 (RX 9070 XT, llama.cpp b12986 Vulkan)。Ollama の blob をそのまま流用するので追加の容量は不要。
+  # GPU は1枚なので llama-server は同時に1つ。別のモデルを呼ぶと入れ替える (読み込み 10〜30 秒)。
+  gemma_fast:
+    tag: "gemma_fast"
+    label: "Gemma4 26B (llama.cpp 高速版)"
+    backend: openai
+    server_name: "llama.cpp"
+    family: gemma4
+    tier: probation          # gemma と同じ扱い (ツール必須経路からは自動除外)
+    placement: vram          # 実測 106.2 tok/s (Ollama 60.4 の 1.76倍)
+    tools: true
+    num_ctx: 16384
+    think: false
+    options: {temperature: 1.0, top_p: 0.95, top_k: 64, min_p: 0}
+    serve: {ollama: "gemma4:26b-a4b-it-qat", ctx: 16384, args: [-ngl, 99]}
+    strengths: [tool, reasoning, chat, speed]
+    for: "Gemma4 26B を llama.cpp で。Ollama の約1.8倍速"
+  smart_fast:
+    tag: "smart_fast"
+    label: "Qwen3.6 35B MoE (llama.cpp 高速版)"
+    backend: openai
+    server_name: "llama.cpp"
+    family: qwen35
+    tier: agent              # smart (qwen3.6:35b) と同じ重み。Ollama の blob を llama.cpp 用に変換したもの
+    placement: vram          # 実測 43 tok/s (Ollama 28.2 の約1.5倍)。MoE の専門家 6 層ぶんだけ CPU へ
+    tools: true
+    num_ctx: 16384
+    think: true
+    options: {temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, repeat_penalty: 1.05}
+    # 変換: python tools/perf/ollama_qwen35moe_to_llamacpp.py <qwen3.6:35b の blob> <出力>
+    serve: {gguf: "C:/models/gguf/qwen3.6-35b-a3b-ollama-conv.gguf", ctx: 16384, args: [-ngl, 99, --n-cpu-moe, 6]}
+    strengths: [coding, reasoning, tool]
+    for: "Qwen3.6 35B を llama.cpp で。Ollama の約1.5倍速"
+  pro_fast:
+    tag: "pro_fast"
+    label: "Qwen3.8 27B (llama.cpp MTP 高速版)"
+    backend: openai
+    server_name: "llama.cpp"
+    family: qwen35
+    tier: probation
+    placement: vram          # 実測 31.3 tok/s (Ollama 12.4 の 2.5倍)。MTP 投機デコード・ドラフト5
+    tools: true
+    num_ctx: 16384
+    think: "low"
+    options: {temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0, repeat_penalty: 1.0}
+    options_no_think: {temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, presence_penalty: 1.5, repeat_penalty: 1.0}
+    serve: {ollama: "qwen3.8:27b", ctx: 16384, args: [-ngl, 99, --spec-type, draft-mtp, --spec-draft-n-max, 5]}
+    strengths: [coding, tool, reasoning]
+    for: "Qwen3.8 27B を llama.cpp+MTP で。Ollama の約2.5倍速"
   fast:
     tag: "gemma3:12b"
     family: gemma
@@ -614,6 +664,14 @@ critique_pairs:
   heavy: reasoner
   reasoner: worker
 
+# llama.cpp の llama-server (llama_engine.py)。models の serve 節を持つモデルが呼ばれた時に起動する。
+# ROCm 版の配布物はこの PC では GPU を認識しないため Vulkan 版を使う (2026-12-05 実測)。
+llama_engine:
+  exe: 'C:/tools/llama-b12986/vulkan/llama-server.exe'
+  port: 8090
+  threads: 8
+  idle_sec: 900              # 15 分使われなければ止めて VRAM を返す
+
 # 接続先サーバーの推論エンジン (engines.py)。画面の「起動」で task (Windows のタスク) を走らせる。
 # base_url は models の base_url と同じ値にする。同じ group は同時に動かさない (VRAM/RAM を取り合うため)。
 # 起動前に Ollama のモデルを VRAM から降ろす。8080 の Qwen3.8 Flash Next は起動手段 (プリセット) が無いので未登録
@@ -664,9 +722,55 @@ categories:
       max_steps: 12          # LLM 呼び出しの上限
       num_predict: 8192      # ファイル全文を書き切れる長さ
     system: 'あなたは日本語で簡潔かつ正確に答えるアシスタントです。不明な点は推測と事実を分けて述べます。'
+    # 用途ごとの専用設定 (profiles.py)。モデル自動 (auto) のとき、依頼文の match で用途を決める。
+    # 上から順に判定し、どれにも当たらなければ default の用途。model は並びの最初の使えるもの。
+    # 同じモデルを使う用途どうしは入れ替え (10〜30 秒) が起きないので、普段の用途は gemma_fast に寄せる。
+    profiles:
+      code:
+        label: コード
+        match: 'コード|実装|関数|クラス|スクリプト|プログラム|バグ|エラー|例外|リファクタ|正規表現|SQL|python|javascript|typescript|rust|golang|java\b|c\+\+|html|css|```'
+        model: [smart_fast, pro_fast, gemma_fast]
+        think: false
+        temperature: 0.6
+        num_predict: 4096
+        system: 'コードは動く完全なものを示し、要点だけ短く説明します。'
+      reasoning:
+        label: じっくり考える
+        match: '証明|数学|数式|確率|統計|計算して|論理|推論|パズル|なぜ.{0,20}(か|の)|比較検討|戦略|最適な|設計'
+        model: [pro_fast, smart_fast, gemma_fast]
+        think: "low"
+        num_predict: 8192
+      writing:
+        label: 文章
+        match: '文章|書いて|作文|メール|手紙|ブログ|記事|要約|添削|校正|翻訳|言い換え|キャッチコピー|物語|小説|詩'
+        model: [gemma_fast]
+        think: false
+        temperature: 0.8
+        num_predict: 4096
+        system: '文章は自然な日本語で、読み手と目的に合った語調で書きます。'
+      research:
+        label: 調べもの
+        match: '調べて|検索|最新|ニュース|今日|現在の|価格|天気|リリース|公式サイト'
+        model: [gemma_fast]
+        think: false
+        tools: true
+      quick:
+        label: すばやく
+        default: true
+        model: [gemma_fast]
+        think: false
+        num_predict: 2048
   agent:
     label: エージェント
     model: auto              # 既存の Run (code/swarm/orchestra/critique) をそのまま使う
+    # 用途別の専用モデル (router.pick_model が先に見る)。並びの最初の使えるもの。
+    # tier: probation のモデルはツール必須の経路 (code) から自動で外れる
+    profiles:
+      code: {model: [smart_fast, smart, coder]}
+      deep-code: {model: [smart_fast, smart, glimmer]}
+      deep: {model: [smart_fast, pro_fast, smart, pro]}
+      reasoning: {model: [pro_fast, smart_fast, reasoner, pro]}
+      general: {model: [gemma_fast, worker]}
   image:
     label: 画像
     model: flux2-klein       # 4 steps で最速。品質重視は flux-dev / qwen-image

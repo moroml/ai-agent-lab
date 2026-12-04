@@ -31,6 +31,8 @@ import time
 import warnings
 
 import httpx
+
+import llama_engine
 import yaml
 
 # Windows コンソール(cp932)で日本語/絵文字が UnicodeEncodeError になるのを防ぐ
@@ -85,6 +87,24 @@ class OllamaFatal(OllamaError):
 import weakref
 
 _hybrid_locks: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+@contextlib.asynccontextmanager
+async def _engine(info):
+    """llama-server 経由のモデルは起動・入れ替えを済ませて貸し出す。Ollama のモデルを使う時は
+    llama-server を止めて VRAM を返す (両方は 16GB に載らない)。それ以外は何もしない。"""
+    if info.get("serve"):
+        try:
+            async with llama_engine.lease(info["serve"]):
+                yield
+        except llama_engine.EngineError as e:
+            raise OllamaFatal(str(e)) from e
+        return
+    if info.get("backend", "ollama") == "ollama":
+        async with llama_engine.ollama_lease():
+            yield
+        return
+    yield
 
 
 def _gate(info):
@@ -226,7 +246,8 @@ def resolve(cfg, key):
     return {
         "key": key,
         "backend": m.get("backend", "ollama"),
-        "base_url": (m.get("base_url") or os.environ.get("OPENAI_COMPAT_BASE") or "http://localhost:8080/v1")
+        "base_url": (m.get("base_url") or (llama_engine.base_url(cfg) if m.get("serve") else None)
+                     or os.environ.get("OPENAI_COMPAT_BASE") or "http://localhost:8080/v1")
                     if m.get("backend") == "openai" else (
                         ANTHROPIC_BASE if m.get("backend") == "anthropic" else (
                             m.get("base_url", "http://127.0.0.1:8001")
@@ -251,6 +272,8 @@ def resolve(cfg, key):
         "use": m.get("use", ""),
         "label": m.get("label", ""),   # UI表示名(同じタグのモデルを見分ける)。空ならタグ
         "hidden": m.get("hidden", False),  # 専用プロファイル等。UIの選択肢に出さない
+        # llama.cpp の llama-server を自動起動して使う設定 (llama_engine.py)。無ければ None
+        "serve": llama_engine.spec(cfg, key, m) if m.get("backend") == "openai" else None,
     }
 
 
@@ -263,6 +286,9 @@ def model_catalog(cfg, installed=None):
     """
     all_configured = [resolve(cfg, k) for k, m in cfg.get("models", {}).items()
                       if m.get("kind") != "music"]
+    for m in all_configured:   # 画面には起動コマンド (パス) を出さず、llama.cpp で動くことだけ伝える
+        if m.get("serve"):
+            m["serve"] = {"engine": "llama.cpp"}
     known_tags = {m["tag"] for m in all_configured}
     configured = [m for m in all_configured if not m["hidden"]]
     scanned = []
@@ -826,7 +852,7 @@ async def chat(cfg, key, messages, tools=None, temperature=None,
         try:
             # ゲートは生成中だけ保持し、リトライ間隔の sleep は外で待つ
             # (hybrid の直列化ロックを待機時間まで占有しない。監査 2026-10-27)
-            async with _gate(info):
+            async with _engine(info), _gate(info):
                 if info.get("backend") == "anthropic":
                     return await _anthropic_collect(info, payload, t, on_delta)
                 if info.get("backend") == "openai":
@@ -882,7 +908,7 @@ async def chat_stream(cfg, key, messages, temperature=None,
 async def _chat_stream_once(info, payload, t):
     if info.get("backend") in ("openai", "anthropic"):
         events = _anthropic_events if info["backend"] == "anthropic" else _openai_events
-        async with _gate(info):
+        async with _engine(info), _gate(info):
             async for event in events(info, payload, t):
                 if "message" not in event:
                     yield event
@@ -894,7 +920,7 @@ async def _chat_stream_once(info, payload, t):
                 if "_done_reason" in msg:
                     yield {"done": True, "meta": meta}
         return
-    async with _gate(info):
+    async with _engine(info), _gate(info):
         try:
             async with _client_ctx("ollama", t) as client:
                 async with client.stream("POST", f"{OLLAMA_BASE}/api/chat", json=payload,
@@ -973,6 +999,9 @@ async def model_usable(cfg, key, ollama_installed, _probes=None):
     if info.get("kind") == "music":
         return False, "music"
     backend = info.get("backend", "ollama")
+    if backend == "openai" and info.get("serve"):
+        # 呼ばれた時に起動するので、実行ファイルと GGUF があれば使える
+        return llama_engine.available(info["serve"])
     if backend == "openai":
         base = info["base_url"]
         ids = _probes[base] if _probes is not None and base in _probes \
@@ -1124,6 +1153,12 @@ async def prewarm(cfg, key, timeout=600.0):
     Anthropic はサーバー側で常駐するか外部APIなので対象外。
     """
     info = resolve(cfg, key)
+    if info.get("serve"):
+        try:
+            async with llama_engine.lease(info["serve"]):
+                return True
+        except Exception:
+            return False
     if info.get("backend") != "ollama":
         return False
     t = httpx.Timeout(timeout, connect=CONNECT_TIMEOUT)

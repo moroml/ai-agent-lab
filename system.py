@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 import engines
 import gpu_switch
 import hub
+import llama_engine
 import llm
 
 router = APIRouter(dependencies=[Depends(engines.require_local_or_login)])
@@ -558,6 +559,8 @@ async def free_vram(req: FreeReq) -> dict:
     if "ollama" in targets or picked:
         llm.keepwarm_paused = True
         done += await _unload(None if "ollama" in targets else picked)
+        if "ollama" in targets and (key := await llama_engine.stop()):
+            done.append(f"llama-server ({key}) を止めました")
     if "comfy" in targets:
         base = _comfy_base(cfg)
         try:

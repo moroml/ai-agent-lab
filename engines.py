@@ -110,14 +110,19 @@ async def statuses(cfg: dict) -> list[dict]:
 
 async def _unload_ollama() -> list[str]:
     """Ollama のロード中モデルを降ろす (エンジンが VRAM をほぼ使い切るため)。"""
-    tags = await llm.loaded_model_tags()
+    import llama_engine
+    if key := await llama_engine.stop():
+        tags = [f"llama-server ({key})"]
+    else:
+        tags = []
+    loaded = await llm.loaded_model_tags()
     async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
-        for tag in tags:
+        for tag in loaded:
             try:
                 await client.post(f"{llm.OLLAMA_BASE}/api/generate", json={"model": tag, "keep_alive": 0})
             except httpx.HTTPError:
                 pass
-    return tags
+    return tags + loaded
 
 
 @router.get("/engines", dependencies=[Depends(require_local_or_login)])

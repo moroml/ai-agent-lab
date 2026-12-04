@@ -26,9 +26,11 @@ from pydantic import BaseModel, Field
 
 import chat_agent
 import gpu_switch
+import llama_engine
 import llm
 import music
 import openai_api
+import profiles
 import speech
 import speech_batch
 from orchestrator import refusal_model
@@ -372,6 +374,19 @@ class ChatReq(BaseModel):
     commands: bool = False       # run_command を載せる (承認つき)。このPCの画面からだけ受け付ける
     conv: str = Field(default="default", pattern=r"^[A-Za-z0-9-]{1,64}$")   # 作業フォルダ projects/chat_<conv>/
     attach: str | None = Field(default=None, pattern=r"^[a-f0-9]{12}$")   # attach.py の添付。作業フォルダの inputs/ へ写す
+    profile: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,32}$")   # 用途 (categories.chat.profiles)。None/auto は依頼文から判定
+
+
+async def pick_profile_model(cfg: dict, prof: dict) -> str | None:
+    """用途の model 並びから、今使える最初のモデル。どれも使えなければ None (種類の既定へ)。"""
+    keys = [k for k in profiles.models_of(prof) if k in (cfg.get("models") or {})]
+    if not keys:
+        return None
+    installed = set(await llm.list_models())
+    for key in keys:
+        if (await llm.model_usable(cfg, key, installed))[0]:
+            return key
+    return None
 
 
 @router.post("/hub/chat")
@@ -381,18 +396,29 @@ async def hub_chat(req: ChatReq, request: Request) -> StreamingResponse:
         raise HTTPException(403, "コマンド実行は、このPCの画面 (127.0.0.1 か localhost) からだけ使えます")
     cfg = llm.load_config()
     cat = _cat(cfg, "chat")
-    key = await pick_chat_model(cfg, req.model, cat)
     msgs = [m.model_dump() for m in req.messages if m.role in ("user", "assistant")]
     if not msgs or msgs[-1]["role"] != "user":
         raise HTTPException(400, "最後の発言は user にしてください")
+    # 用途 (すばやく / コード / じっくり 等) を依頼文から決め、用途ごとのモデルと設定を使う
+    pname, prof = profiles.pick(cat, msgs[-1]["content"], req.profile)
+    auto = not req.model or req.model == "auto"
+    key = (await pick_profile_model(cfg, prof) if auto and prof else None) \
+        or await pick_chat_model(cfg, req.model, cat)
     msgs = move_file_notes(trim_history(msgs, int(cat.get("history_chars", 24000))))
     system = req.system if req.system is not None else cat.get("system")
+    if prof.get("system") and req.system is None:
+        system = f"{system}\n{prof['system']}" if system else prof["system"]
     if system:
         msgs.insert(0, {"role": "system", "content": system})
-    think = req.think if req.think is not None else cat.get("think")
+    # 画面の「考える」は既定で false を送ってくるので、用途の think は「考える」を切っていても効かせる
+    # (オンにした時はオンのまま)。用途を明示しない API 呼び出しも同じ扱い
+    think = req.think if req.think else prof.get("think", req.think if req.think is not None else cat.get("think"))
+    temperature = req.temperature if req.temperature is not None else prof.get("temperature")
+    num_predict = prof.get("num_predict", cat.get("num_predict"))
     info = llm.resolve(cfg, key)
     tool_cfg = cat.get("tools") or {}
-    use_tools = bool(info["tools"] and (req.tools if req.tools is not None else tool_cfg.get("enabled", True)))
+    want_tools = req.tools if req.tools is not None else prof.get("tools", tool_cfg.get("enabled", True))
+    use_tools = bool(info["tools"] and want_tools)
     commands = use_tools and req.commands
     import attach
     secret = req.conv.startswith(SECRET_PREFIX)
@@ -405,7 +431,8 @@ async def hub_chat(req: ChatReq, request: Request) -> StreamingResponse:
 
     async def events():
         started = time.monotonic()
-        yield _sse({"model": key, "tag": info["tag"], "for": info.get("for", ""), "tools": use_tools, "commands": commands})
+        yield _sse({"model": key, "tag": info["tag"], "for": info.get("for", ""), "tools": use_tools, "commands": commands,
+                    "profile": pname, "profile_label": prof.get("label", "")})
 
         def answer(model, carried):
             agent = use_tools and llm.resolve(cfg, model)["tools"]
@@ -414,10 +441,10 @@ async def hub_chat(req: ChatReq, request: Request) -> StreamingResponse:
             ms = [dict(m) for m in msgs] + (carried if agent else [])
             if agent:
                 return ms, chat_agent.run(cfg, model, ms, subdir=f"chat_{req.conv}", think=think,
-                                          temperature=req.temperature, opts=tool_cfg, commands=commands)
-            return ms, llm.chat_stream(cfg, model, ms, temperature=req.temperature,
+                                          temperature=temperature, opts=tool_cfg, commands=commands)
+            return ms, llm.chat_stream(cfg, model, ms, temperature=temperature,
                                        num_ctx=cat.get("num_ctx"), think=think,
-                                       num_predict=cat.get("num_predict"))
+                                       num_predict=num_predict)
         try:
             model, carried = key, []
             while True:
@@ -554,9 +581,10 @@ async def free_vram_for_generation(cfg: dict, cat: dict, running_runs: int) -> l
     """生成前に Ollama のモデルを降ろす。エージェント実行中は奪わない (再ロードの往復になる)。"""
     if not cat.get("unload_llm") or running_runs:
         return []
+    stopped = await llama_engine.stop()   # llama-server のモデルも降ろす
     tags = await llm.loaded_model_tags()
     if not tags:
-        return []
+        return [stopped] if stopped else []
     async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
         for tag in tags:
             try:
@@ -564,7 +592,7 @@ async def free_vram_for_generation(cfg: dict, cat: dict, running_runs: int) -> l
                                   json={"model": tag, "keep_alive": 0})
             except httpx.HTTPError:
                 pass
-    return tags
+    return ([stopped] if stopped else []) + tags
 
 
 class MusicReq(BaseModel):
