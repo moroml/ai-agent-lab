@@ -8,9 +8,9 @@ GPU同時実行の交通整理（_gate）がそのまま効く。呼び出し側
 server.py とは別プロセスにして、エージェント実行（/run 等）を外へ出さない。
 使えるのは models.yaml の Ollama バックエンドのモデルだけ（外部APIへは流さない）。
 
-起動: python llm_gateway.py  →  http://127.0.0.1:8766
+起動: python llm_gateway.py  →  http://127.0.0.1:8767
   GATEWAY_HOST  待ち受け先（未設定なら connections.default_host(): 保存値 → Tailscale IP → 127.0.0.1）
-  GATEWAY_PORT  既定は保存した設定（無ければ 8766）
+  GATEWAY_PORT  既定は保存した設定（無ければ 8767）
   GATEWAY_TOKEN 設定すると Authorization: Bearer <token> を必須にする
   認証が何も無い（GATEWAY_TOKEN も保存済みの接続も無い）ときは、ループバック待ち受けのときだけ無認証で通す
   ダッシュボードで保存した外部連携の合言葉（connections.py）も同じ Bearer で通る

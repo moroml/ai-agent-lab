@@ -68,14 +68,14 @@ def test_touch_never_rewrites_connections_file():
 
 def test_code_round_trip():
     c = connections.add("a", "gemma3:12b")
-    code = connections.connection_code(c, "100.1.2.3", 8766)
-    assert code.startswith("aal://100.1.2.3:8766?model=gemma3%3A12b&key=")
+    code = connections.connection_code(c, "100.1.2.3", 8767)
+    assert code.startswith("aal://100.1.2.3:8767?model=gemma3%3A12b&key=")
     assert connections.parse_code(code) == {
-        "host": "100.1.2.3", "port": 8766, "model": "gemma3:12b", "key": c["token"]}
+        "host": "100.1.2.3", "port": 8767, "model": "gemma3:12b", "key": c["token"]}
 
 
 def test_set_gateway_and_defaults():
-    assert connections.load()["gateway"] == {"host": "", "port": 8766, "autostart": True}
+    assert connections.load()["gateway"] == {"host": "", "port": 8767, "autostart": True}
     connections.set_gateway(port=9000, autostart=False)
     assert connections.load()["gateway"] == {"host": "", "port": 9000, "autostart": False}
     with pytest.raises(ValueError):
@@ -149,7 +149,7 @@ def test_endpoints_never_leak_token_in_list(dash):
     made = r.json()
     token = connections.load()["connections"][0]["token"]
     assert made["name"] == "結婚式" and "token" not in made and token in made["code"]
-    assert made["code"].startswith("aal://100.1.2.3:8766?model=gemma3%3A12b")
+    assert made["code"].startswith("aal://100.1.2.3:8767?model=gemma3%3A12b")
     listed = dash.get("/connections")
     assert token not in listed.text and listed.json()["connections"][0]["id"] == made["id"]
     assert dash.get(f"/connections/{made['id']}/code").json()["code"] == made["code"]

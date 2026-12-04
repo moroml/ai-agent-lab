@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-DEFAULT_PORT = 8766
+DEFAULT_PORT = 8767  # 8766 は起動係 (launcher.py) の Tailscale Serve が使う
 TOUCH_INTERVAL = 30  # 最終利用の書き込みを同じ接続につき何秒に1回までにするか
 _lock = threading.Lock()
 _last_touch: dict = {}
