@@ -278,3 +278,14 @@ def test_prefer_loaded_profile_model(monkeypatch):
     assert asyncio.run(hub.pick_profile_model(cfg, {"model": ["a", "b"]})) == "a"
     monkeypatch.setattr(llama_engine, "running", lambda: "z")
     assert asyncio.run(hub.pick_profile_model(cfg, {"model": ["a", "b"], "prefer_loaded": True})) == "a"
+
+
+def test_no_helper_model_that_swaps_engine():
+    cfg = {"models": {"big": {"serve": {"gguf": "x"}}, "small": {"tag": "s:1"}, "olla": {"tag": "o:1"}},
+           "orchestra_planner_model": "small", "cascade_fast_model": "small"}
+    assert router.swaps_engine(cfg, "small", "big")
+    assert not router.swaps_engine(cfg, "small", "olla")
+    assert router.orchestra_planner(cfg, False, "big") is None
+    assert router.orchestra_planner(cfg, False, "olla") == "small"
+    assert router.maybe_cascade("direct", "big", cfg, False) == "direct"
+    assert router.maybe_cascade("direct", "olla", cfg, False) == "cascade"
