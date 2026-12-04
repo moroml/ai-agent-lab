@@ -558,13 +558,17 @@ models:
     server_name: "llama.cpp"
     family: qwen35
     tier: agent              # smart (qwen3.6:35b) と同じ重み。Ollama の blob を llama.cpp 用に変換したもの
-    placement: vram          # 実測 43 tok/s (Ollama 28.2 の約1.5倍)。MoE の専門家 6 層ぶんだけ CPU へ
+    placement: vram          # 実測 62.7 tok/s (Ollama 28.2 の 2.22倍)。MTP 投機デコード (ドラフト3・受理率65%)、専門家 4 層ぶんだけ CPU へ
     tools: true
     num_ctx: 16384
     think: true
     options: {temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, repeat_penalty: 1.05}
-    # 変換: python tools/perf/ollama_qwen35moe_to_llamacpp.py <qwen3.6:35b の blob> <出力>
-    serve: {gguf: "C:/models/gguf/qwen3.6-35b-a3b-ollama-conv.gguf", ctx: 16384, args: [-ngl, 99, --n-cpu-moe, 6]}
+    # 作り方: (1) python tools/perf/ollama_qwen35moe_to_llamacpp.py <qwen3.6:35b の blob> conv.gguf
+    #         (2) python tools/perf/graft_mtp.py conv.gguf <unsloth/Qwen3.6-35B-A3B-MTP-GGUF の UD-Q4_K_XL> 出力
+    # 本体は Ollama 版のまま (unsloth 版より回答の質が高かった)、MTP 層だけ unsloth 版から移植。
+    # 下書きの採否は本体が決めるので出力は本体と同じ。MTP なしは 43 tok/s。ドラフト2: 55.5 / 3: 62.7 / 4: 57.1
+    serve: {gguf: "C:/models/gguf/qwen3.6-35b-a3b-ollama-mtp.gguf", ctx: 16384,
+            args: [-ngl, 99, --n-cpu-moe, 4, --spec-type, draft-mtp, --spec-draft-n-max, 3]}
     strengths: [coding, reasoning, tool]
     for: "Qwen3.6 35B を llama.cpp で。Ollama の約1.5倍速"
   qwen4_fast:

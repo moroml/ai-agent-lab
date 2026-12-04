@@ -15,7 +15,8 @@
 |---|---|---|---|---|
 | gemma4:26b-a4b (MoE) | 60.4 | 106.2 | 1.76 | `-ngl 99` |
 | qwen3.8:27b (dense) | 12.4 | 31.3 | 2.52 | `-ngl 99 --spec-type draft-mtp --spec-draft-n-max 5` |
-| qwen3.6:35b (MoE, 現行最大) | 28.2 | 43〜44 | 約1.55 | `-ngl 99 --n-cpu-moe 4〜6` (Ollama の blob を変換) |
+| qwen3.6:35b (MoE) | 28.2 | **62.7** | **2.22** | `--n-cpu-moe 4 --spec-type draft-mtp --spec-draft-n-max 3` (Ollama 版本体 + unsloth 版 MTP 層) |
+| qwen4:35b-a3b (実効56B, 現行最大) | 15.4 | **34.0** | **2.21** | `--n-cpu-moe 20` (Ollama の blob をそのまま) |
 | gpt-oss:20b | 104 | (Ollama 版 GGUF は読めない) | - | |
 | qwen3.8-distill:9b | 92.0 | 95.6 | 1.04 | VRAM に全部載る小型は差が小さい |
 
@@ -45,6 +46,14 @@ llm.chat_stream 直 (同じ短い依頼): gemma 初回 21.9 s → gemma_fast 14.
 - 用途の割り当て: チャットの「コード」「じっくり」は smart_fast を共有し `prefer_loaded` で読み込み済みを優先、
   エージェントは smart_fast にそろえた (deep だけ qwen4_fast)。80B (Qwen3-Coder-Next 38GB) は、別サービスの CPU 版 Ollama と
   RAM を取り合う (合計 64GB を超える) ので見送った。
+
+## 第3ループ (MTP 版 35B)
+
+- unsloth/Qwen3.6-35B-A3B-MTP-GGUF (UD-Q4_K_XL) 単体は MTP で 61.8 tok/s 出たが、思考なし・温度0.2 の回答の質が Ollama 版より低かった
+  (素数判定で誤ったコード、四季の紹介で同じ文の繰り返し)。
+- そこで Ollama 版本体に unsloth 版の MTP 層 (blk.40, 20 テンソル) だけを移植した (`tools/perf/graft_mtp.py`)。
+  下書きの採否は本体が決めるので回答は本体と同じ質のまま、62.7 tok/s (受理率65%)。
+- アプリ経由 (コード用途): 冷起動 TTFT smart (Ollama) 28.6 s → smart_fast 15.0 s、生成 117 → 186 字/秒。
 
 ## 分かったこと
 
