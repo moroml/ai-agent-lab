@@ -524,25 +524,40 @@ def pinned_mode(mode: str, tools: bool = True) -> str:
     return mode
 
 
+def swaps_engine(cfg, a: str | None, b: str | None) -> bool:
+    """a と b を続けて使うと GPU のモデルの入れ替え (10〜30 秒) が起きるか。
+
+    llama.cpp で動くモデル (serve 節あり) は llama-server が1つしか動かないため、Ollama のモデルや
+    別の llama.cpp モデルと交互に使うと毎回入れ替わる。小型の補助モデルで得る時間より大きい。
+    """
+    if not a or not b or a == b:
+        return False
+    models = cfg.get("models", {})
+    return bool((models.get(a) or {}).get("serve") or (models.get(b) or {}).get("serve"))
+
+
 def maybe_cascade(mode: str, model: str, cfg, pinned: bool) -> str:
     """direct → cascade への格上げ判定。モデル明示時は格上げしない。"""
     if pinned or mode != "direct":
         return mode
     fast = cfg.get("cascade_fast_model")
-    if fast in cfg.get("models", {}) and fast != model:
+    if fast in cfg.get("models", {}) and fast != model and not swaps_engine(cfg, fast, model):
         return "cascade"
     return mode
 
 
-def orchestra_planner(cfg, pinned: bool):
+def orchestra_planner(cfg, pinned: bool, model: str | None = None):
     """orchestra の分解役のキー。None は「実行モデル自身が分解する」。
 
-    モデル明示時は小型モデルへ差し替えない。
+    モデル明示時は小型モデルへ差し替えない。分解役と実行モデルの間で GPU のモデルが入れ替わる
+    組み合わせ (片方が llama.cpp) も、実行モデル自身に分解させる。
     """
     if pinned:
         return None
     planner = cfg.get("orchestra_planner_model")
-    return planner if planner in cfg.get("models", {}) else None
+    if planner not in cfg.get("models", {}) or swaps_engine(cfg, planner, model):
+        return None
+    return planner
 
 
 def pick_reviewer(cfg, author_key: str, req_reviewer, pinned: bool) -> str:

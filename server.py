@@ -29,6 +29,7 @@ import claude_review
 import engines
 import hub
 import api_review
+import llama_engine
 import llm
 import router
 import attach
@@ -288,9 +289,12 @@ async def start_run(req: RunRequest) -> dict:
         if deliverable == "auto" and mode == "code":
             deliverable = picked["deliverable"] or "auto"
     elif mode == "auto":
-        triage_key = next((k for k in TRIAGE_PREFERRED
-                           if k in cfg.get("models", {})
-                           and _installed(cfg, k, installed)), cfg.get("default", "coder"))
+        # llama-server で読み込み済みのモデルがあれば、それで判定する (Ollama の小型モデルを挟むと
+        # 判定と本番で GPU のモデルが2回入れ替わり、それぞれ 10〜30 秒かかる)
+        loaded = llama_engine.running()
+        triage_key = loaded if loaded in cfg.get("models", {}) else next(
+            (k for k in TRIAGE_PREFERRED if k in cfg.get("models", {}) and _installed(cfg, k, installed)),
+            cfg.get("default", "coder"))
         picked = await router.triage(cfg, task, triage_key)
         mode = picked["mode"]
         decided_by, reason = picked["by"], picked["reason"]
@@ -385,7 +389,7 @@ async def start_run(req: RunRequest) -> dict:
             # orchestra の分解だけ小型高速モデルへ振り分ける(第4弾)。models.yaml の
             # orchestra_planner_model が未設定/未知キーなら実行モデルが分解も行う。
             # モデル明示指定時は差し替えない (router.orchestra_planner)。
-            planner_model = router.orchestra_planner(cfg, run.pinned)
+            planner_model = router.orchestra_planner(cfg, run.pinned, run.model)
             coro = Orchestrator(run.bus, cfg, run.model,
                                 planner_model=planner_model,
                                 gen_override=run.gen_override).run(task, run.id)
