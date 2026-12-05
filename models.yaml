@@ -214,7 +214,9 @@ models:
     strengths: [coding, tool, reasoning]
     for: "Qwen4中型MoE(新世代)。未ベンチ"
     use: "Qwen4-35B-A3B(2026-12-04公開) / MoE総56.4B・活性約3B / MTP自己投機ON / vision・tools・thinking /
-      CPUのみで9.6〜11.7 tok/s(2026-12-05、別プロセスがVRAMを占有していた条件)。GPU併用の速度は未測定"
+      CPUのみで10.0(think無し)/13.4(low)/13.9(既定) tok/s・ロード35s・空きRAM減21.5GB(2026-12-05。
+      Ollama 0.40.21 がGPUを認識せず全モデルCPU実行の条件。同条件のsmartは17.7) / GPU併用の速度は未測定 /
+      think=low の日本語応答に韓国語の文字が1字混入した例あり(1サンプル)"
   glimmer:
     tag: "muse-glimmer:30b"
     family: meta
