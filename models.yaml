@@ -578,16 +578,19 @@ models:
     server_name: "llama.cpp"
     family: qwen35
     tier: probation          # 実タスク完走の実測が無いうちはツール必須経路の自動選択から外す
-    placement: vram          # 実測 34.0 tok/s (Ollama GPU 版 15.4 の 2.2倍)、冷起動 63.7秒 → 約15秒
+    placement: vram          # 実測 44.4 tok/s 中央値 (Ollama GPU 版 18.8 の 2.4倍)、起動約16秒・VRAM 13.7GB
     tools: true
     num_ctx: 16384
     think: "low"
     options: {temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0}
     # Ollama の blob をそのまま読める。MTP は受理率64%でも専門家の CPU 計算が増えて 13 tok/s に落ちるので使わない。
-    # --n-cpu-moe は 14〜20 で同速 (33〜34)、10 は VRAM 不足で 11.5 に落ちる。余裕を見て 20
-    serve: {ollama: "qwen4:35b-a3b", ctx: 16384, args: [-ngl, 99, --n-cpu-moe, 20]}
+    # 56B のうち約20B は Engram (n-gram 参照表 per_layer_token_embd)。引くだけなので CPU 側に置き、
+    # 空いた VRAM に専門家層を載せる。llama-bench tg128/pp512 (2026-12-07, b12986 Vulkan, 各3回):
+    #   旧 (Engram GPU, n-cpu-moe 20) 36.6/262 → Engram CPU + n-cpu-moe 20: 37.2/258, 14: 43.2/178,
+    #   10: 42.6/215, 6: 42.4/369, 0: 37.5/298。CPU のみ (-ngl 0) は 13.5/170
+    serve: {ollama: "qwen4:35b-a3b", ctx: 16384, args: [-ngl, 99, -ot, per_layer_token_embd=CPU, --n-cpu-moe, 6]}
     strengths: [reasoning, coding, tool]
-    for: "最大の Qwen4 (実効56B) を llama.cpp で。Ollama の約2.2倍速"
+    for: "最大の Qwen4 (実効56B) を llama.cpp で。Ollama の約2.4倍速"
   pro_fast:
     tag: "pro_fast"
     label: "Qwen3.8 27B (llama.cpp MTP 高速版)"
