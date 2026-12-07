@@ -204,7 +204,7 @@ models:
     tools: true              # ollama show: completion/vision/tools/thinking
     mtp: true                # draft_num_predict 4 が焼き込み済み(nextn_predict_layers 1)
     num_ctx: 16384           # ネイティブ1,048,576
-    ram_gb: 24               # 37GB − VRAM 約13GB の概算。ロード前後の空きRAM差の実測で改定すること
+    ram_gb: 16               # 実測(2026-12-07): ollama ps 28.9GB中14.7GBがVRAM → RAM側約14.2GB+2GB余裕
     keep_alive: "10m"
     # ollama show の焼き込み既定 (= Qwen thinking 推奨値)
     options: {temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0, repeat_penalty: 1.0}
@@ -214,9 +214,9 @@ models:
     strengths: [coding, tool, reasoning]
     for: "Qwen4中型MoE(新世代)。未ベンチ"
     use: "Qwen4-35B-A3B(2026-12-04公開) / MoE総56.4B・活性約3B / MTP自己投機ON / vision・tools・thinking /
-      CPUのみで10.0(think無し)/13.4(low)/13.9(既定) tok/s・ロード35s・空きRAM減21.5GB(2026-12-05。
-      Ollama 0.40.21 がGPUを認識せず全モデルCPU実行の条件。同条件のsmartは17.7) / GPU併用の速度は未測定 /
-      think=low の日本語応答に韓国語の文字が1字混入した例あり(1サンプル)"
+      GPU併用(VRAM 14.7GB)で中央値18.8(think無し)/16.0(low) tok/s・各3回・冷ロード47s(2026-12-07。
+      同条件のsmartは33.0。速度が要るときは llama.cpp 版の qwen4_fast) /
+      日本語応答への韓国語・簡体字の1字混入を計12回中2回観察(GPU併用の直近6回は0)"
   glimmer:
     tag: "muse-glimmer:30b"
     family: meta
