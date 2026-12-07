@@ -588,6 +588,8 @@ models:
     # 空いた VRAM に専門家層を載せる。llama-bench tg128/pp512 (2026-12-07, b12986 Vulkan, 各3回):
     #   旧 (Engram GPU, n-cpu-moe 20) 36.6/262 → Engram CPU + n-cpu-moe 20: 37.2/258, 14: 43.2/178,
     #   10: 42.6/215, 6: 42.4/369, 0: 37.5/298。CPU のみ (-ngl 0) は 13.5/170
+    # --moe-cache-mib (CPU 側の専門家を GPU に複写するキャッシュ) は逆効果 (2026-12-07, 英日4種×2巡の tg 中央値):
+    #   本設定 39.7 / +cache1500 37.6 / --cpu-moe+cache6000 21.8 / 9000 27.3 / 9000+cpu-share0.5 26.4 / 11000 は VRAM 不足で起動不可
     serve: {ollama: "qwen4:35b-a3b", ctx: 16384, args: [-ngl, 99, -ot, per_layer_token_embd=CPU, --n-cpu-moe, 6]}
     strengths: [reasoning, coding, tool]
     for: "最大の Qwen4 (実効56B) を llama.cpp で。Ollama の約2.4倍速"
