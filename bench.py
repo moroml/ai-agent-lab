@@ -372,8 +372,9 @@ def _fmt_timing(x: dict) -> str:
         # 生成物は得られているので、速度だけ「不明」として扱う
         return "速度データなし(done チャンク未受信: Ollama 側でストリームが途切れた可能性)"
     tps = f"{x['tok_per_s']:.1f} tok/s" if x.get("tok_per_s") else "tok/s 不明"
-    return (f"{tps} / 初トークン {x.get('ttft_ms', 0) / 1000:.1f}s (ロード {x.get('load_ms', 0) / 1000:.1f}s) / "
-            f"{x.get('eval_tokens', 0)} tokens / 所要 {x.get('wall_ms', 0) / 1000:.1f}s")
+    # llama-server (backend: openai) は load_ms 等を None で返すので、get の既定値でなく or 0 で埋める
+    return (f"{tps} / 初トークン {(x.get('ttft_ms') or 0) / 1000:.1f}s (ロード {(x.get('load_ms') or 0) / 1000:.1f}s) / "
+            f"{x.get('eval_tokens') or 0} tokens / 所要 {(x.get('wall_ms') or 0) / 1000:.1f}s")
 
 
 def _clip(text: str, cap: int = ARTIFACT_JUDGE_CAP) -> str:
